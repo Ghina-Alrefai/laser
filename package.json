@@ -1,0 +1,12 @@
+{
+  "name": "pro-laser-medical",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Pro Laser Medical – business manager (static app, no build step)",
+  "scripts": {
+    "start": "npx -y serve@14 . -l 5173",
+    "build": "node scripts/build.mjs",
+    "preview": "node scripts/build.mjs && npx -y wrangler@4 pages dev deploy --port 8788",
+    "deploy": "node scripts/build.mjs && npx -y wrangler@4 pages deploy deploy --project-name pro-laser-medical --branch main --commit-dirty=true"
+  }
+}
