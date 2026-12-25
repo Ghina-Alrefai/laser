@@ -2,15 +2,17 @@
 
 Context for Claude Code. The owner sells medical consumables (laser gel, protective covers for laser handpieces, needles, sterilisation supplies…) to beauty/laser centers in Syria, sometimes through engineers who resell to centers. He is not a developer: explain changes in plain Arabic, keep the UI in Arabic (RTL).
 
-## Current state (v2.0.0)
+## Current state (v2.1.0)
 - Static app, no build step: `index.html` (shell) + `css/app.css` + ES modules in `js/`. Must be served over HTTP with `.js` as `text/javascript` (VS Code Live Server or `npx serve .`), never `file://`.
 - Storage back-ends (`js/store.js`), same API (`put`, `putMany`, `remove`, `saveSettings`, `setList`, `importData`):
+  - **cloud** (the hosted site): Cloudflare D1 through Pages Functions, `js/cloud.js`. Chosen when `/api/me` answers JSON. Offline first: full copy + upload queue in localStorage `plm-cloud-v1`; uploads within ~1 s of a change, pulls every 60 s / on focus / on `online`; last write wins (server clock). One shared data set for the business (owner + one partner, no roles). Sign-out deletes the local copy.
   - **db**: inside claude.ai (`window.claude.use('db')`), private per user at `data/users/<uid>/app` (settings doc) + one collection per kind. Published preview: artifact `2a9704d1-5df3-4a7c-a252-9b03537b0c56` (capabilities db, user, downloads, ui). The original v1 artifact `5211f094-...` is left untouched.
   - **local**: localStorage key `beauty-supplies-v1`; first run loads `data/seed.json`. `data/seed.json` is NOT published to the artifact (real customer phone numbers); there the empty-account card lets the owner pick the file.
 - Browser `confirm/prompt/print` and `<a download>` are blocked inside claude.ai: use `ask()` and `saveFile()` from `js/ui.js`; the report downloads as HTML when embedded.
-- `sw.js` + `manifest.webmanifest`: installable, works offline (network-first). Registered only outside claude.ai. Bump `CACHE` in `sw.js` and `APP_VERSION` in `js/core.js` on each release.
+- `sw.js` + `manifest.webmanifest`: installable, works offline (network-first). Never caches `/api/`. Registered only outside claude.ai. Bump `CACHE` in `sw.js` and `APP_VERSION` in `js/core.js` on each release.
 - Excel (SheetJS 0.18.5): `vendor/xlsx.full.min.js` loaded on first use, falls back to cdnjs. The vendor file contains NUL bytes, so the artifact host refuses it: don't publish it there.
-- Hosting: Cloudflare Pages, project `pro-laser-medical`, account `61560d3ad95bcc105dbc80c0c0828c87`. `npm run deploy` = `scripts/build.mjs` (copies only the app into `deploy/`, refuses data/, archive/, phone numbers; stamps the SW cache name) + `wrangler pages deploy`. `_headers` sets CSP (script-src self + cdnjs), nosniff, frame-ancestors none, and caching (js/css/html no-cache, vendor immutable). The web font is injected by `loadFont()` in main.js so a dead connection to Google never blocks first paint.
+- Server (`functions/api/`, helpers in `server/lib.js`, schema `db/schema.sql`, binding `DB` in `wrangler.toml`): D1 database `pro-laser-db` (id `8307c78a-3094-454b-b5b0-cfaaa36be681`, EEUR). Table `records(kind, id, data JSON, updated, deleted, by)` holds every record (settings = kind `settings`, id `app`); deletes are tombstones. `GET/POST /api/sync` (paged by updated/kind/id cursor, max 200 changes per POST), `/api/login` (PBKDF2-SHA256 100k, 5 failures per name or 20 per IP = 15 min lock), `/api/logout`, `/api/me`. Session: random token in an HttpOnly SameSite=Strict cookie `plm_s`, only its SHA-256 stored, 90 days sliding. Writes need header `x-plm: 1` and same Origin. Users: `npm run add-user` (prompts; also changes a password and signs that user out everywhere). Local test: `npm run db:init:local`, `npm run add-user:local`, `npm run preview` (http://127.0.0.1:8788).
+- Hosting: Cloudflare Pages, project `pro-laser-medical` (https://pro-laser-medical.pages.dev), account `61560d3ad95bcc105dbc80c0c0828c87`. wrangler is a devDependency. `npm run deploy` = `scripts/build.mjs` (copies only the app into `deploy/`, refuses data/, archive/, phone numbers; stamps the SW cache name) + `wrangler pages deploy`. `_headers` sets CSP (script-src self + cdnjs), nosniff, frame-ancestors none, and caching (js/css/html no-cache, vendor immutable). The web font is injected by `loadFont()` in main.js so a dead connection to Google never blocks first paint.
 - Old single-file version kept in `archive/index-v1.html`. `dist/` and `ghazwan-dist.zip` are an unrelated older website: leave them alone.
 
 ## Data model (all records have `id`, `created`)
@@ -41,7 +43,7 @@ Navy `#0C172D`, silver `#C8CBD4`, snow `#E2EAF5`; thin horizontal rules before h
 
 ## Likely next steps (ask the owner before starting)
 1. Done in v2: module split, Excel import/export, supplier debts, product expiry (per product, not per batch), display-only second currency.
-2. Move storage to **Firebase (Firestore + Auth + Hosting)** with offline persistence – internet/electricity in Syria is unreliable. Replace `put/remove/init` with Firestore calls; data shape already matches collections. Add roles: admin / partner / sales rep (rep can't see profits or capital).
+2. Done in v2.1: shared online database on Cloudflare D1 with offline sync and sign-in (owner chose Cloudflare over Firebase; no roles needed for now). If roles are wanted later (sales rep who can't see profits/capital), the server must strip `cost` and capital from what it sends: hiding it in the UI is not enough.
 3. Full dual-currency bookkeeping (each invoice recorded in SYP or USD), per-batch expiry dates.
 
 ## Rules

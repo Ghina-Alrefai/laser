@@ -1,12 +1,14 @@
 /*
- * Storage. Two back-ends with the same API (put / putMany / remove / saveSettings):
+ * Storage. Three back-ends with the same API (put / putMany / remove / saveSettings):
  *  - 'db'    : the claude.ai artifact database, private to the signed-in user (data/users/<uid>/app/...)
+ *  - 'cloud' : Cloudflare D1 through /api (js/cloud.js), shared by the business's users, with a full offline copy here
  *  - 'local' : this browser's localStorage (key beauty-supplies-v1), first filled from data/seed.json
  * Records are always written whole; derived numbers are never stored.
  */
 import { S, KINDS, clone, sleep } from './core.js';
 import { toast } from './ui.js';
 import { invalidate } from './calc.js';
+import { startCloud, enqueue, enqueueSettings, sync } from './cloud.js';
 
 export const LS_KEY = 'beauty-supplies-v1';
 export const runtime = { downloads: null, embedded: window.parent !== window };
@@ -54,13 +56,15 @@ export async function put(kind, rec) {
   if (S.mode === 'db') {
     try { await refs[kind].doc(rec.id).set(rec); }
     catch (e) { toast('لم يُحفظ التغيير، تحقق من الاتصال وحاول مجدداً'); }
-  } else saveLocal();
+  } else if (S.mode === 'cloud') enqueue(kind, rec.id, rec);
+  else saveLocal();
 }
 /** Bulk upsert (imports). onProgress(done, total) is called during database writes. */
 export async function putMany(kind, recs, onProgress) {
   recs = recs.map(clone);
   recs.forEach(r => upsert(kind, r));
   changed();
+  if (S.mode === 'cloud') { recs.forEach(r => enqueue(kind, r.id, r)); if (onProgress) onProgress(recs.length, recs.length); return 0; }
   if (S.mode !== 'db') { saveLocal(); return 0; }
   let failed = 0;
   for (let i = 0; i < recs.length; i++) {
@@ -75,14 +79,16 @@ export async function remove(kind, id) {
   if (S.mode === 'db') {
     try { await refs[kind].doc(id).delete(); }
     catch (e) { toast('لم يُحذف السجل، حاول مجدداً'); }
-  } else saveLocal();
+  } else if (S.mode === 'cloud') enqueue(kind, id, null);
+  else saveLocal();
 }
 export async function saveSettings() {
   changed();
   if (S.mode === 'db') {
     try { await refs.settings.set(clone(S.settings)); }
     catch (e) { toast('لم تُحفظ الإعدادات'); }
-  } else saveLocal();
+  } else if (S.mode === 'cloud') enqueueSettings(clone(S.settings));
+  else saveLocal();
 }
 export function setList(k, arr) {
   S.settings = { ...S.settings, lists: { ...(S.settings.lists || {}), [k]: arr } };
@@ -105,7 +111,14 @@ export async function importData(d, onProgress) {
   }
   S.remoteEmpty = false;
   changed();
+  if (S.mode === 'cloud') await sync();
   return { total, failed };
+}
+
+/** Data saved by the browser-only version on this device, to move it into the database once. */
+export function readLocalData() {
+  const d = readLocal();
+  return d && KINDS.some(k => Array.isArray(d[k]) && d[k].length) ? d : null;
 }
 
 export async function loadSeed() {
@@ -119,7 +132,11 @@ export async function init() {
   // Inside claude.ai the runtime appears shortly after load; elsewhere it never does.
   let tries = 0;
   while (runtime.embedded && !(window.claude && window.claude.use) && tries < 30) { await sleep(100); tries++; }
-  if (!(window.claude && window.claude.use)) return useLocal();
+  if (!(window.claude && window.claude.use)) {
+    // Hosted with the API (Cloudflare Pages + D1): shared database. Plain static hosting: this browser only.
+    if (/^https?:$/.test(location.protocol) && await startCloud(changed)) return;
+    return useLocal();
+  }
 
   let db = null, user = null;
   try {

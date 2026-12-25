@@ -1,8 +1,9 @@
 /* Entry point: rendering, navigation and global event delegation (data-act / data-go). */
 import { S, UI, VIEWS, KINDS, L, $, $$, esc, today, clone, byId } from './core.js';
-import { init, onChange, put, remove, saveSettings, setList, importData, snapshotAll, runtime } from './store.js';
+import { init, onChange, put, remove, saveSettings, setList, importData, snapshotAll, readLocalData, runtime } from './store.js';
+import { cloud, sync, login, logout, retryStart } from './cloud.js';
 import { bindDialog, closeDlg, dlgOpen, toast, ask, saveFile, copyText } from './ui.js';
-import { vHome, vCenters, vEngineers, vStock, vMoves, vPartners, vReports, vPrefs } from './views.js';
+import { vHome, vCenters, vEngineers, vStock, vMoves, vPartners, vReports, vPrefs, vLogin, vNoConnection } from './views.js';
 import { vAnalysis } from './analysis.js';
 import { centerForm, centerView, engForm, engView, prodForm, partnerForm, capForm } from './forms.js';
 import { txForm, addLine, recalc, onLineProduct, onPriceType, updDebt, invoiceText } from './txform.js';
@@ -33,6 +34,12 @@ function render() {
   const m = $('#main');
   if (S.mode === 'pending' || (!S.ready && !S.loadErr)) { m.innerHTML = '<div class="loading">جاري تحميل البيانات…</div>'; return; }
 
+  // Cloud: sign-in page, or "connect once" when there is no copy on this device yet.
+  const gate = S.mode === 'cloud' && (cloud.needLogin ? 'login' : cloud.noCache ? 'offline' : '');
+  document.body.classList.toggle('gated', !!gate);
+  if (gate === 'login') { if (!$('#loginForm')) m.innerHTML = vLogin(); return; }
+  if (gate === 'offline') { m.innerHTML = vNoConnection(); return; }
+
   // Keep focus and caret in the search box across re-renders.
   const a = document.activeElement;
   const keep = a && m.contains(a) && a.id ? { id: a.id, s: a.selectionStart, e: a.selectionEnd } : null;
@@ -40,6 +47,9 @@ function render() {
 
   let notice = '';
   if (S.loadErr) notice = '<div class="notice">تأخر تحميل البيانات. تحقق من الاتصال بالإنترنت ثم أعد فتح الصفحة.</div>';
+  else if (S.mode === 'cloud' && !cloud.online) notice = `<div class="notice">لا يوجد اتصال بالإنترنت. تعمل الآن على النسخة المحفوظة في هذا الجهاز${cloud.pending ? `، و<span class="num">${cloud.pending}</span> تغيير بانتظار الرفع` : ''}. تُرفع التغييرات تلقائياً عند عودة الاتصال. <button class="btn link" data-act="sync-now">إعادة المحاولة</button></div>`;
+  else if (S.mode === 'cloud' && cloud.error && cloud.error !== 'local-full') notice = '<div class="notice">تعذّرت المزامنة مع قاعدة البيانات. التغييرات محفوظة على هذا الجهاز. <button class="btn link" data-act="sync-now">إعادة المحاولة</button></div>';
+  else if (S.mode === 'cloud' && cloud.error === 'local-full') notice = '<div class="notice">مساحة التخزين في هذا المتصفح ممتلئة: قد لا يعمل التطبيق دون إنترنت على هذا الجهاز.</div>';
   else if (S.mode === 'local' && !runtime.embedded && !localStorage.getItem('plm-hide-local-note')) notice = '<div class="notice">البيانات محفوظة على هذا المتصفح. نزّل نسخة احتياطية من الإعدادات بانتظام. <button class="btn link" data-act="hide-note">حسناً</button></div>';
   m.innerHTML = notice + (VIEW_FN[UI.view] || vHome)();
 
@@ -107,7 +117,11 @@ const ACTIONS = {
   'xl-export': ({ kind }) => exportKind(kind),
   'xl-template': ({ kind }) => templateKind(kind),
   print: () => printReport(),
-  export: () => doExport()
+  export: () => doExport(),
+  'sync-now': async () => { toast('جاري المزامنة…'); toast(await sync() ? 'تمت المزامنة' : 'تعذّرت المزامنة، تحقق من الاتصال'); },
+  logout: () => doLogout(),
+  'retry-start': async () => { if (!await retryStart()) toast('ما زال لا يوجد اتصال'); },
+  'upload-local': () => uploadLocal()
 };
 
 document.addEventListener('click', e => {
@@ -148,7 +162,18 @@ document.addEventListener('change', e => {
   if (t.id === 'xlFile' && t.files[0]) { const f = t.files[0]; t.value = ''; importFile(t.dataset.kind, f); }
 });
 
-document.addEventListener('submit', e => {
+document.addEventListener('submit', async e => {
+  if (e.target.id === 'loginForm') {
+    e.preventDefault();
+    const f = e.target, btn = f.querySelector('[type=submit]'), err = $('#loginErr');
+    const fd = Object.fromEntries(new FormData(f));
+    btn.disabled = true; err.textContent = '';
+    const r = await login(String(fd.user || '').trim(), String(fd.pass || ''));
+    btn.disabled = false;
+    if (!r.ok) { err.textContent = r.msg; f.pass.value = ''; f.pass.focus(); return; }
+    render();
+    return;
+  }
   if (e.target.id !== 'prefsForm') return;
   e.preventDefault();
   const fd = Object.fromEntries(new FormData(e.target));
@@ -218,6 +243,24 @@ async function doImport(file) {
   if (!await ask({ title: 'استعادة نسخة احتياطية', msg: `استعادة ${count} سجل من الملف؟ السجلات الموجودة بنفس المعرّف ستُستبدل.`, ok: 'استعادة' })) return;
   runImport(d, 'الاستعادة');
 }
+/* ---------- cloud account ---------- */
+async function doLogout() {
+  const msg = cloud.pending
+    ? `يوجد ${cloud.pending} تغيير لم يُرفع بعد إلى قاعدة البيانات وسيضيع عند الخروج. اتصل بالإنترنت واضغط «مزامنة الآن» أولاً. هل تريد الخروج رغم ذلك؟`
+    : 'تسجيل الخروج من هذا الجهاز؟ تُحذف النسخة المحفوظة عليه، وتبقى بياناتك كاملة في قاعدة البيانات.';
+  if (!await ask({ title: 'تسجيل الخروج', msg, ok: 'خروج', danger: !!cloud.pending })) return;
+  await logout();
+  go('home');
+}
+/** Moves data saved by the old browser-only version on this device into the shared database. */
+async function uploadLocal() {
+  const d = readLocalData();
+  if (!d) { toast('لا توجد بيانات قديمة على هذا المتصفح'); return; }
+  const count = KINDS.reduce((s, k) => s + (Array.isArray(d[k]) ? d[k].length : 0), 0);
+  if (!await ask({ title: 'رفع البيانات', msg: `رفع ${count} سجل محفوظ على هذا المتصفح إلى قاعدة البيانات؟`, ok: 'رفع' })) return;
+  runImport(d, 'رفع البيانات');
+}
+
 /* ---------- report print / download ---------- */
 async function printReport() {
   if (!runtime.embedded) { window.print(); return; }

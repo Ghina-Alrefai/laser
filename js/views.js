@@ -4,7 +4,8 @@ import {
   byId, byName, custName, prodName, devLabel, matches, APP_VERSION
 } from './core.js';
 import { derive, monthStats, partnerTotals, txnTitle, sign, sortTx, lowStock, expiring } from './calc.js';
-import { runtime } from './store.js';
+import { runtime, readLocalData } from './store.js';
+import { cloud } from './cloud.js';
 
 const empty = (msg, btn = '') => `<div class="empty">${msg}${btn ? '<br>' + btn : ''}</div>`;
 const tag = (cls, html) => `<span class="tag ${cls}">${html}</span>`;
@@ -27,11 +28,15 @@ export function vHome() {
   const exp = expiring(d).slice(0, 8);
   const recent = sortTx(S.txns).slice(0, 7);
   const cash2 = money2(d.cash);
-  const where = S.mode === 'db' ? 'في حسابك' : 'على هذا الجهاز';
+  const where = S.mode === 'db' ? 'في حسابك' : S.mode === 'cloud' ? 'في قاعدة البيانات' : 'على هذا الجهاز';
+  const into = S.mode === 'db' ? 'إلى حسابك' : S.mode === 'cloud' ? 'إلى قاعدة البيانات' : 'إلى هذا الجهاز';
+  const old = S.mode === 'cloud' && S.remoteEmpty ? readLocalData() : null;
+  const oldCount = old ? KINDS.reduce((s, k) => s + (Array.isArray(old[k]) ? old[k].length : 0), 0) : 0;
   const welcome = S.remoteEmpty && KINDS.every(k => !S[k].length) ? `<div class="welcome no-print">
       <h2>ابدأ ببياناتك</h2>
-      <p class="muted">لا توجد بيانات ${where} بعد. اختر ملف بياناتك لنقلها ${S.mode === 'db' ? 'إلى حسابك' : 'إلى هذا الجهاز'}: الملف <span class="num">seed.json</span> من مجلد <span class="num">data</span> في مجلد التطبيق، أو أي نسخة احتياطية نزّلتها سابقاً. أو ابدأ من الصفر.</p>
-      <div class="row-btns"><label class="btn primary">اختيار ملف البيانات<input type="file" id="importFile" accept=".json,application/json" hidden></label></div>
+      <p class="muted">لا توجد بيانات ${where} بعد. اختر ملف بياناتك لنقلها ${into}: الملف <span class="num">seed.json</span> من مجلد <span class="num">data</span> في مجلد التطبيق، أو أي نسخة احتياطية نزّلتها سابقاً. أو ابدأ من الصفر.</p>
+      ${old ? `<p class="muted">وجدنا على هذا المتصفح بيانات من النسخة السابقة (<span class="num">${oldCount}</span> سجل). يمكنك رفعها مباشرة.</p>` : ''}
+      <div class="row-btns">${old ? '<button class="btn primary" data-act="upload-local">رفع البيانات الموجودة على هذا المتصفح</button>' : ''}<label class="btn ${old ? '' : 'primary'}">اختيار ملف البيانات<input type="file" id="importFile" accept=".json,application/json" hidden></label></div>
     </div>` : '';
   return `${welcome}<section class="hero">
     <div class="biz">${esc(S.settings.biz || 'رصيد الصندوق الحالي')}${S.settings.biz ? ' · رصيد الصندوق' : ''}</div>
@@ -231,6 +236,38 @@ export function vPrefs() {
     <p class="muted small">احفظ ملفاً بكل بياناتك، أو استعد بيانات من ملف سابق (الاستعادة تضيف السجلات وتستبدل المتطابق منها).</p>
     <div class="row-btns"><button class="btn" data-act="export">تنزيل نسخة احتياطية</button><label class="btn">استعادة من ملف<input type="file" id="importFile" accept=".json,application/json" hidden></label></div>
   </div>
-  <p class="muted small">مكان الحفظ: ${S.mode === 'db' ? 'حسابك في Claude، خاص بك ولا يراه غيرك حتى لو شاركت رابط التطبيق.' : 'هذا المتصفح فقط. نزّل نسخة احتياطية بانتظام.'} · الإصدار <span class="num">${APP_VERSION}</span></p>`;
+  ${S.mode === 'cloud' ? accountBox() : ''}
+  <p class="muted small">مكان الحفظ: ${S.mode === 'db' ? 'حسابك في Claude، خاص بك ولا يراه غيرك حتى لو شاركت رابط التطبيق.' : S.mode === 'cloud' ? 'قاعدة البيانات على Cloudflare، مشتركة بين حسابات العمل، مع نسخة على هذا الجهاز للعمل دون إنترنت.' : 'هذا المتصفح فقط. نزّل نسخة احتياطية بانتظام.'} · الإصدار <span class="num">${APP_VERSION}</span></p>`;
 }
 
+
+/* ---------- cloud: account, sign-in, first start offline ---------- */
+const timeAgo = t => {
+  if (!t) return 'لم تتم بعد';
+  const m = Math.round((Date.now() - t) / 60000);
+  return m < 1 ? 'الآن' : m < 60 ? `قبل ${m} دقيقة` : new Date(t).toLocaleString('en-GB', { dateStyle: 'short', timeStyle: 'short' });
+};
+function accountBox() {
+  return `<div class="section narrow"><header><h2>الحساب والمزامنة</h2></header>
+    <div class="list"><div class="row static"><div class="main"><div class="t">مسجّل الدخول باسم <span class="num">${esc(cloud.user)}</span></div>
+      <div class="s">${cloud.online ? 'متصل' : 'دون اتصال'} · آخر مزامنة: ${esc(timeAgo(cloud.lastSync))}${cloud.pending ? ` · <b class="neg">${cloud.pending} تغيير بانتظار الرفع</b>` : ' · كل التغييرات مرفوعة'}</div></div></div></div>
+    <div class="row-btns" style="margin-top:10px"><button class="btn" data-act="sync-now">مزامنة الآن</button><button class="btn" data-act="logout">تسجيل الخروج</button></div>
+  </div>`;
+}
+export function vLogin() {
+  return `<form id="loginForm" class="login" novalidate>
+    <div class="login-head"><div class="logo" role="img" aria-label="Pro Laser Medical"></div></div>
+    <h1>تسجيل الدخول</h1>
+    <label class="f"><span>اسم المستخدم</span><input name="user" autocomplete="username" autocapitalize="none" spellcheck="false" dir="ltr" required></label>
+    <label class="f"><span>كلمة السر</span><input name="pass" type="password" autocomplete="current-password" dir="ltr" required></label>
+    <p class="small neg" id="loginErr" role="alert"></p>
+    <button class="btn primary" type="submit">دخول</button>
+    <p class="muted small">بعد أول دخول يعمل التطبيق على هذا الجهاز حتى دون إنترنت.</p>
+  </form>`;
+}
+export function vNoConnection() {
+  return `<div class="login"><div class="login-head"><div class="logo" role="img" aria-label="Pro Laser Medical"></div></div>
+    <h1>لا يوجد اتصال</h1>
+    <p class="muted">يحتاج أول فتح للتطبيق على هذا الجهاز إلى اتصال بالإنترنت لتسجيل الدخول وتنزيل البيانات. بعدها يعمل دون إنترنت.</p>
+    <button class="btn primary" data-act="retry-start">إعادة المحاولة</button></div>`;
+}

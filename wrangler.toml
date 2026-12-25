@@ -1,0 +1,9 @@
+# Cloudflare Pages project: the static app (deploy/, made by scripts/build.mjs) + Pages Functions (functions/) + D1.
+name = "pro-laser-medical"
+pages_build_output_dir = "deploy"
+compatibility_date = "2026-12-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "pro-laser-db"
+database_id = "8307c78a-3094-454b-b5b0-cfaaa36be681"
