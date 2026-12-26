@@ -1,5 +1,5 @@
 /* Offline support for the app files: network first, cached copy when offline. Data lives in localStorage (js/cloud.js), not here. */
-const CACHE = 'plm-v2.1.0';
+const CACHE = 'plm-v2.2.0';
 const SHELL = [
   './', 'index.html', 'css/app.css', 'manifest.webmanifest', 'assets/logo.png', 'assets/icon-192.png',
   'js/main.js', 'js/core.js', 'js/store.js', 'js/calc.js', 'js/ui.js', 'js/views.js', 'js/analysis.js',

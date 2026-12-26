@@ -1,10 +1,10 @@
 /* Core: constants, shared state and small helpers. No DOM rendering here. */
 
-export const APP_VERSION = '2.1.0';
+export const APP_VERSION = '2.2.0';
 
 export const GOVS = ['دمشق', 'ريف دمشق', 'حلب', 'حمص', 'حماة', 'اللاذقية', 'طرطوس', 'إدلب', 'درعا', 'السويداء', 'القنيطرة', 'دير الزور', 'الرقة', 'الحسكة'];
 const DEVICES = ['ليزر دايود', 'ليزر ألكسندرايت', 'ليزر إن دي ياغ', 'IPL', 'فراكشنال CO2', 'هيدرافيشيال', 'ديرمابن / مايكرونيدلنغ', 'RF ترددات راديوية', 'HIFU', 'كرايو / نحت الجسم', 'كافيتيشن', 'بلازما', 'ميزوثيرابي', 'تقشير كربوني'];
-const EXP_CATS = ['إيجار', 'رواتب وأجور', 'نقل وشحن', 'اتصالات وإنترنت', 'كهرباء ومحروقات', 'تسويق وضيافة', 'صيانة', 'جمارك ورسوم', 'أخرى'];
+const EXP_CATS = ['إيجار', 'رواتب وأجور', 'نقل وشحن', 'تغليف ومستلزمات', 'تصنيع', 'عمولات ورسوم', 'اتصالات وإنترنت', 'كهرباء ومحروقات', 'تسويق وضيافة', 'صيانة', 'جمارك ورسوم', 'أخرى'];
 const PROD_CATS = ['جل ومواد ليزر', 'إبر وفلر', 'مستهلكات تعقيم', 'كريمات ومستحضرات', 'رؤوس وقطع غيار أجهزة', 'أدوات استخدام واحد', 'أخرى'];
 const UNITS = ['قطعة', 'علبة', 'كرتونة', 'عبوة', 'ليتر', 'غرام'];
 export const DEFAULT_LISTS = { devices: DEVICES, prodCats: PROD_CATS, expCats: EXP_CATS, units: UNITS };
@@ -19,7 +19,7 @@ export const CURRENCIES = ['$', 'ل.س', '€', 'TRY'];
 /** Collections stored one document per record. */
 export const KINDS = ['centers', 'engineers', 'products', 'partners', 'capital', 'txns'];
 
-export const TYPE_LABEL = { sale: 'بيع', purchase: 'شراء', expense: 'مصروف', income: 'وارد', receipt: 'تحصيل', payment: 'سداد مورد' };
+export const TYPE_LABEL = { sale: 'بيع', purchase: 'شراء', expense: 'مصروف', income: 'وارد', receipt: 'تحصيل', payment: 'سداد مورد', refund: 'مرتجع', exchange: 'تصريف عملة', dist: 'توزيع أرباح' };
 /** Days before a product's expiry date when it starts showing as "expiring soon". */
 export const EXPIRY_WARN_DAYS = 60;
 /** A center that bought before but not for this many days is listed as needing follow-up. */
@@ -48,7 +48,7 @@ export const S = {
   remoteEmpty: false    // no data stored yet (db: confirmed by the server, not cache; local: nothing saved and no seed file)
 };
 /** View state only; never persisted. */
-export const UI = { view: 'home', q: '', gov: '', mtype: '', mmonth: '', mq: '', rmonth: '', agov: 'دمشق', adev: '', aper: '12', lastPtype: 'w' };
+export const UI = { view: 'home', q: '', gov: '', mtype: '', mmonth: '', mq: '', mcur: '', rmonth: '', agov: 'دمشق', adev: '', aper: '12', lastPtype: 'w', lastCur: '' };
 
 /* ---------- helpers ---------- */
 export const $ = s => document.querySelector(s);
@@ -65,7 +65,22 @@ export const num = v => {
 };
 export const round2 = n => Math.round(n * 100) / 100;
 export const fmtN = n => Number(n || 0).toLocaleString('en-US', { maximumFractionDigits: 2 });
-export const money = n => `<span class="num">${fmtN(n)}</span> ${esc(S.settings.cur || '')}`;
+export const money = (n, cur = S.settings.cur) => `<span class="num">${fmtN(n)}</span> ${esc(cur || '')}`;
+
+/* ---------- currencies ----------
+ * The business keeps two cash boxes: the main currency (settings.cur, e.g. $) and a second one (settings.cur2, e.g. ل.س).
+ * A transaction or capital move may be in either; one in the second currency carries `rate` = units of cur2 per 1 cur
+ * on its day. Cash boxes are kept in their own currency; profit, debts and reports are in the main currency,
+ * converting each record at its own rate. */
+export const mainCur = () => S.settings.cur || '$';
+export const secondCur = () => (S.settings.cur2 && S.settings.cur2 !== mainCur() ? S.settings.cur2 : '');
+/** Currency of a record (older records have none: main currency). */
+export const curOf = r => (r && r.cur) || mainCur();
+export const isSecond = r => curOf(r) !== mainCur();
+/** Exchange rate of a record in the second currency (falls back to the current rate in settings). */
+export const rateOf = r => num(r && r.rate) || num(S.settings.rate) || 0;
+/** Multiplier from the record's currency to the main currency. */
+export const fx = r => { if (!isSecond(r)) return 1; const k = rateOf(r); return k > 0 ? 1 / k : 0; };
 /** Equivalent in the secondary currency, when an exchange rate is set. */
 export const money2 = n => {
   const r = num(S.settings.rate), c2 = S.settings.cur2;
@@ -96,7 +111,8 @@ export const L = k => (S.settings.lists && Array.isArray(S.settings.lists[k])) ?
 export const byId = (kind, id) => S[kind].find(r => r.id === id);
 export const centerName = id => byId('centers', id)?.name || 'مركز محذوف';
 export const engName = id => byId('engineers', id)?.name || 'مهندس محذوف';
-export const custName = id => byId('centers', id)?.name || (byId('engineers', id) ? byId('engineers', id).name + ' (مهندس)' : 'عميل محذوف');
+/** Name for a customer key: a center or engineer id, or '~name' for a customer typed by name. */
+export const custName = id => String(id).startsWith('~') ? String(id).slice(1) : byId('centers', id)?.name || (byId('engineers', id) ? byId('engineers', id).name + ' (مهندس)' : 'عميل محذوف');
 export const prodName = id => byId('products', id)?.name || 'مادة محذوفة';
 export const saleGov = t => byId('centers', t.forCenterId || t.centerId)?.gov || byId('engineers', t.engId)?.gov || 'غير محدد';
 /** Number of machines of one device type in a center (devQty only stores counts above 1). */

@@ -2,7 +2,7 @@
 
 Context for Claude Code. The owner sells medical consumables (laser gel, protective covers for laser handpieces, needles, sterilisation supplies…) to beauty/laser centers in Syria, sometimes through engineers who resell to centers. He is not a developer: explain changes in plain Arabic, keep the UI in Arabic (RTL).
 
-## Current state (v2.1.0)
+## Current state (v2.2.0)
 - Static app, no build step: `index.html` (shell) + `css/app.css` + ES modules in `js/`. Must be served over HTTP with `.js` as `text/javascript` (VS Code Live Server or `npx serve .`), never `file://`.
 - Storage back-ends (`js/store.js`), same API (`put`, `putMany`, `remove`, `saveSettings`, `setList`, `importData`):
   - **cloud** (the hosted site): Cloudflare D1 through Pages Functions, `js/cloud.js`. Chosen when `/api/me` answers JSON. Offline first: full copy + upload queue in localStorage `plm-cloud-v1`; uploads within ~1 s of a change, pulls every 60 s / on focus / on `online`; last write wins (server clock). One shared data set for the business (owner + one partner, no roles). Sign-out deletes the local copy.
@@ -16,17 +16,22 @@ Context for Claude Code. The owner sells medical consumables (laser gel, protect
 - Old single-file version kept in `archive/index-v1.html`. `dist/` and `ghazwan-dist.zip` are an unrelated older website: leave them alone.
 
 ## Data model (all records have `id`, `created`)
-- `settings` (single doc): `biz`, `cur` (currency symbol), `cur2` + `rate` (display-only second currency: 1 cur = rate cur2), `lists: {devices, prodCats, expCats, units}` - user-editable dropdown lists (fallback to defaults in code via `L(key)`).
+- `settings` (single doc): `biz`, `cur` (main currency, `$`), `cur2` (second currency, `ل.س` = new Syrian pound) + `rate` (current rate, 1 cur = rate cur2; pre-fills forms, updated by the newest exchange), `lists: {devices, prodCats, expCats, units}` - user-editable dropdown lists (fallback to defaults in code via `L(key)`).
+- **Two cash boxes** (matches the owners' Excel cash journals "يومية $دولار" / "يومية سوري"): every txn and capital record has `cur` (missing = main) and, when in cur2, `rate` of its day. Boxes are kept per currency (`derive().cashBy`, `cashEffect(t)` / `capEffect(c)` in calc.js); profit, debts, stock value, partner capital and analysis are in the main currency, converting each record with `fx(r)` (core.js). Moves page has a per-box journal with running balance (`UI.mcur`).
 - `centers`: `name, contact, phone, gov` (one of 14 Syrian governorates), `area, address, devices[]`, `devQty{device: n}` (only stored when n>1), `notes`.
 - `engineers`: `name, phone, gov, area, notes`.
 - `products`: `name, category, unit, cost` (weighted average, updated on each new purchase), `wprice` (wholesale), `price` (retail), `openQty`, `minQty`, optional `expiry` (YYYY-MM-DD, nearest expiry; alert 60 days ahead).
 - `partners`: `name, phone`.
-- `capital`: `partnerId, type ('in'|'out'), amount, date, note`. Partner share = net capital / total net capital.
+- `capital`: `partnerId, type ('in'|'out'), amount, date, note`. Capital ownership = net capital / total net capital, but **profit is split equally between partners** whatever each paid in (owners' agreement; distributions happen periodically outside the app, don't model them). `partnerTotals()` gives `share` (capital) and `profit` (1/n).
 - `txns`: `type` in `sale | purchase | expense | income | receipt | payment`, `date, total, note`.
-  - sale: `items[{pid, qty, price, cost}]` (cost frozen at sale time), `ptype ('w'|'r')`, `discount, paid`, buyer is either `centerId` or `engId` (+ optional `forCenterId` = end center). Unpaid part = debt on the buyer.
-  - purchase: `items`, `supplier`, `paid` (missing on old records = paid in full). Unpaid part = debt to the supplier (keyed by supplier name).
+  - sale: `items[{pid, qty, price, cost}]` (cost frozen at sale time, main currency; item `price` in the sale's currency) or **no items = amount only** (as in the cash journal), `ptype ('w'|'r')`, `discount, paid`, buyer is `centerId`, `engId` (+ optional `forCenterId` = end center) or `buyerName` (free text; customer key `~name`). Unpaid part = debt on the buyer.
+  - purchase: `items`, `supplier`, `paid` (missing on old records = paid in full). Unpaid part = debt to the supplier (keyed by supplier name). A purchase with **no items** is a direct cost of its month (`monthStats().direct`), not stock.
   - payment: `supplier` - cash paid to a supplier, reduces supplier debt. Not part of P&L.
-  - expense: `category`. income: `desc`. receipt: `centerId` or `engId`.
+  - expense: `category`. income: `desc`. receipt: `centerId` / `engId` / `buyerName`.
+  - refund (مرتجع): money paid back to a customer (buyer fields like a sale); reduces sales and cash.
+  - exchange (تصريف عملة): `cur` + `total` paid out of one box, `toCur` + `toTotal` received in the other. Cash only, not P&L.
+  - dist (توزيع أرباح): profit paid out, optional `partnerId` (empty = all partners equally). Cash only: not an expense, does not reduce capital.
+- The two-box model was built to match the owners' cash journal `يومية صندوق.xlsx`. Its data was imported once to verify the model (box balances matched to the row), then **removed at the owner's request** (2026-12-26): the live database starts with the centers only, rate 0. Don't re-import it unless asked. The Excel file holds business figures: `*.xlsx` is git-ignored.
 - Stock, cash, customer debts and supplier debts are **derived** (`derive()` in `js/calc.js`, memoised, invalidated by `changed()`), never stored. Monthly P&L in `monthStats(month)`.
 
 ## Code map (`js/`)
@@ -44,7 +49,7 @@ Navy `#0C172D`, silver `#C8CBD4`, snow `#E2EAF5`; thin horizontal rules before h
 ## Likely next steps (ask the owner before starting)
 1. Done in v2: module split, Excel import/export, supplier debts, product expiry (per product, not per batch), display-only second currency.
 2. Done in v2.1: shared online database on Cloudflare D1 with offline sync and sign-in (owner chose Cloudflare over Firebase; no roles needed for now). If roles are wanted later (sales rep who can't see profits/capital), the server must strip `cost` and capital from what it sends: hiding it in the UI is not enough.
-3. Full dual-currency bookkeeping (each invoice recorded in SYP or USD), per-batch expiry dates.
+3. Done in v2.2: each record in $ or ل.س with two cash boxes. Still open: per-batch expiry dates; customer statements; invoice numbers; cost correction when a purchase with items is edited or deleted.
 
 ## Rules
 - Keep everything Arabic/RTL, numbers LTR (`.num` class).

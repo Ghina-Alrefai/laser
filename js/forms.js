@@ -1,9 +1,32 @@
 /* Forms and detail views for centers, engineers, products, partners and capital. */
-import { S, GOVS, L, esc, num, fmtN, money, money2, today, rid, clone, byId, byName, centerName, dq, devLabel, intlPhone } from './core.js';
-import { derive, partnerTotals, sortTx } from './calc.js';
+import { S, UI, GOVS, L, esc, num, fmtN, money, money2, today, rid, clone, byId, byName, centerName, dq, devLabel, intlPhone, mainCur, secondCur, curOf, fx } from './core.js';
+import { derive, partnerTotals, sortTx, buyerNames } from './calc.js';
 import { put, setList } from './store.js';
 import { openDlg, openView, toast } from './ui.js';
 import { txRows } from './views.js';
+
+/* ---------- currency (cash box) ---------- */
+export const curOpts = sel => [mainCur(), secondCur()].filter(Boolean).map(c => `<option ${c === sel ? 'selected' : ''}>${esc(c)}</option>`).join('');
+/** Currency (cash box) select and, for the second currency, the exchange rate of that day. */
+export function curField(r) {
+  const c2 = secondCur();
+  if (!c2) return '';
+  const c = curOf(r);
+  return `<div class="grid2"><label class="f"><span>الصندوق / العملة</span><select name="cur" id="txCur">${curOpts(c)}</select></label>
+    <div id="rateBox" ${c === mainCur() ? 'hidden' : ''}><label class="f"><span>سعر الصرف (1 ${esc(mainCur())} = ؟ ${esc(c2)})</span><input name="rate" id="txRate" inputmode="decimal" dir="ltr" value="${esc(r.rate || S.settings.rate || '')}"></label></div></div>`;
+}
+/** Copies the form's currency and rate onto a record. Returns false (with a message) when the rate is missing. */
+export function readCur(rec, fd) {
+  rec.cur = fd.cur || mainCur();
+  if (rec.cur !== mainCur()) {
+    const k = num(fd.rate);
+    if (!(k > 0)) { toast('اكتب سعر الصرف'); return false; }
+    rec.rate = k;
+  } else delete rec.rate;
+  return true;
+}
+/** Total of a list of records' amounts, in the main currency. */
+const sumMain = list => list.reduce((s, t) => s + num(t.total) * fx(t), 0);
 
 /** <option>s for a list, keeping a stored value that is no longer in the list. */
 export const opt = (list, sel) => (sel && !list.includes(sel) ? [...list, sel] : list).map(v => `<option ${v === sel ? 'selected' : ''}>${esc(v)}</option>`).join('');
@@ -62,7 +85,7 @@ export function centerView(id) {
   const c = byId('centers', id); if (!c) return;
   const debt = derive().debt[id] || 0;
   const tx = sortTx(S.txns.filter(t => t.centerId === id || t.forCenterId === id));
-  const total = tx.filter(t => t.type === 'sale').reduce((s, t) => s + num(t.total), 0);
+  const total = sumMain(tx.filter(t => t.type === 'sale')) - sumMain(tx.filter(t => t.type === 'refund'));
   openView(`<div class="dlg-head"><h2>${esc(c.name)}</h2><button type="button" class="close" data-act="close" aria-label="إغلاق">×</button></div>
   <dl class="kv"><dt>المسؤول</dt><dd>${esc(c.contact || '—')}</dd><dt>الهاتف</dt><dd>${contactLinks(c.phone)}</dd>
     <dt>المحافظة</dt><dd>${esc(c.gov || '')}${c.area ? ' – ' + esc(c.area) : ''}</dd><dt>العنوان</dt><dd>${esc(c.address || '—')}</dd>
@@ -97,7 +120,7 @@ export function engView(id) {
   const e = byId('engineers', id); if (!e) return;
   const debt = derive().debt[id] || 0;
   const tx = sortTx(S.txns.filter(t => t.engId === id));
-  const total = tx.filter(t => t.type === 'sale').reduce((s, t) => s + num(t.total), 0);
+  const total = sumMain(tx.filter(t => t.type === 'sale')) - sumMain(tx.filter(t => t.type === 'refund'));
   const served = [...new Set(tx.map(t => t.forCenterId).filter(Boolean))].map(centerName);
   openView(`<div class="dlg-head"><h2>${esc(e.name)} <span class="tag">مهندس</span></h2><button type="button" class="close" data-act="close" aria-label="إغلاق">×</button></div>
   <dl class="kv"><dt>الهاتف</dt><dd>${contactLinks(e.phone)}</dd><dt>المحافظة</dt><dd>${esc(e.gov || '')}${e.area ? ' – ' + esc(e.area) : ''}</dd>
@@ -160,17 +183,21 @@ export function partnerForm(p) {
 
 export function capForm(c, partnerId, type) {
   const isNew = !c;
-  c = c || { partnerId, type, date: today() };
+  c = c || { partnerId, type, date: today(), cur: UI.lastCur || mainCur() };
   const pt = partnerTotals().out[c.partnerId];
   openDlg((c.type === 'in' ? 'إيداع رأس مال' : 'إرجاع رأس مال') + ' – ' + esc(byId('partners', c.partnerId)?.name || ''), `
     <div class="grid2"><label class="f"><span>المبلغ *</span><input name="amount" inputmode="decimal" dir="ltr" value="${esc(c.amount ?? '')}"></label>
     <label class="f"><span>التاريخ</span><input type="date" name="date" value="${esc(c.date)}"></label></div>
+    ${curField(c)}
     <label class="f"><span>ملاحظة</span><input name="note" value="${esc(c.note)}"></label>
     ${c.type === 'out' && pt ? `<p class="muted small">رأس ماله القائم حالياً: <b>${money(pt.net)}</b></p>` : ''}`,
   {
     onSave: fd => {
       if (num(fd.amount) <= 0) { toast('اكتب مبلغاً صحيحاً'); return false; }
-      put('capital', { ...clone(c), id: c.id || rid(), created: c.created || Date.now(), amount: num(fd.amount), date: fd.date || today(), note: (fd.note || '').trim() });
+      const rec = { ...clone(c), id: c.id || rid(), created: c.created || Date.now(), amount: num(fd.amount), date: fd.date || today(), note: (fd.note || '').trim() };
+      if (!readCur(rec, fd)) return false;
+      UI.lastCur = rec.cur;
+      put('capital', rec);
       toast('سُجّلت الحركة');
     },
     extra: isNew ? '' : delBtn('cap-del', c.id, 'حذف الحركة')
@@ -179,23 +206,29 @@ export function capForm(c, partnerId, type) {
 
 /* ---------- buyer / payer picker (sale & receipt) ---------- */
 const cOpts = (sel, ph) => `<option value="">${ph}</option>` + S.centers.slice().sort(byName).map(c => `<option value="${esc(c.id)}" ${c.id === sel ? 'selected' : ''}>${esc(c.name)} – ${esc(c.gov || '')}</option>`).join('');
+/** Customer picker: a center, an engineer, or another customer typed by name (sale, receipt, refund). */
 export function partyHTML(t, type) {
-  const bt = t.engId ? 'eng' : 'center';
+  const bt = t.engId ? 'eng' : t.buyerName && !t.centerId ? 'other' : 'center';
   const engOpt = `<option value="">اختر المهندس</option>` + S.engineers.slice().sort(byName).map(e => `<option value="${esc(e.id)}" ${e.id === t.engId ? 'selected' : ''}>${esc(e.name)}</option>`).join('');
-  return `<div class="f"><span class="lbl">${type === 'sale' ? 'البيع إلى' : 'التحصيل من'}</span><div class="seg" role="radiogroup">
+  return `<div class="f"><span class="lbl">${type === 'sale' ? 'البيع إلى' : type === 'refund' ? 'أُعيد المبلغ إلى' : 'التحصيل من'}</span><div class="seg" role="radiogroup">
       <label><input type="radio" name="buyer" value="center" ${bt === 'center' ? 'checked' : ''}><span>مركز</span></label>
-      <label><input type="radio" name="buyer" value="eng" ${bt === 'eng' ? 'checked' : ''}><span>مهندس</span></label></div></div>
+      <label><input type="radio" name="buyer" value="eng" ${bt === 'eng' ? 'checked' : ''}><span>مهندس</span></label>
+      <label><input type="radio" name="buyer" value="other" ${bt === 'other' ? 'checked' : ''}><span>عميل آخر</span></label></div></div>
+  <div class="bx" data-bx="other" ${bt !== 'other' ? 'hidden' : ''}><label class="f"><span>اسم العميل *</span><input name="buyerName" list="buyerList" value="${esc(t.buyerName)}" placeholder="اسم غير موجود في قائمة المراكز والمهندسين" autocomplete="off"></label>
+    <datalist id="buyerList">${buyerNames().map(n => `<option value="${esc(n)}"></option>`).join('')}</datalist></div>
   <div class="bx" data-bx="center" ${bt !== 'center' ? 'hidden' : ''}><label class="f"><span>المركز *</span><select name="centerId" id="pCenter">${cOpts(t.centerId, 'اختر المركز')}</select></label></div>
   <div class="bx" data-bx="eng" ${bt !== 'eng' ? 'hidden' : ''}>${S.engineers.length ? `<label class="f"><span>المهندس *</span><select name="engId" id="pEng">${engOpt}</select></label>${type === 'sale' ? `<label class="f"><span>لصالح مركز (اختياري)</span><select name="forCenterId">${cOpts(t.forCenterId, 'غير محدد')}</select></label>` : ''}` : '<p class="small muted">لا يوجد مهندسون بعد. أضفهم من صفحة المهندسين.</p>'}</div>`;
 }
 export function partyOk(fd) {
-  if (fd.buyer === 'eng') { if (!fd.engId) { toast('اختر المهندس'); return false; } }
+  if (fd.buyer === 'other') { if (!String(fd.buyerName || '').trim()) { toast('اكتب اسم العميل'); return false; } }
+  else if (fd.buyer === 'eng') { if (!fd.engId) { toast('اختر المهندس'); return false; } }
   else if (!fd.centerId) { toast('اختر المركز'); return false; }
   return true;
 }
 export function setParty(rec, fd, withFor) {
-  const eng = fd.buyer === 'eng';
-  rec.centerId = eng ? '' : fd.centerId;
+  const eng = fd.buyer === 'eng', other = fd.buyer === 'other';
+  rec.centerId = eng || other ? '' : fd.centerId;
   rec.engId = eng ? fd.engId : '';
   rec.forCenterId = eng && withFor ? (fd.forCenterId || '') : '';
+  if (other) rec.buyerName = String(fd.buyerName || '').trim(); else delete rec.buyerName;
 }

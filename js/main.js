@@ -6,7 +6,7 @@ import { bindDialog, closeDlg, dlgOpen, toast, ask, saveFile, copyText } from '.
 import { vHome, vCenters, vEngineers, vStock, vMoves, vPartners, vReports, vPrefs, vLogin, vNoConnection } from './views.js';
 import { vAnalysis } from './analysis.js';
 import { centerForm, centerView, engForm, engView, prodForm, partnerForm, capForm } from './forms.js';
-import { txForm, addLine, recalc, onLineProduct, onPriceType, updDebt, invoiceText } from './txform.js';
+import { txForm, addLine, recalc, onLineProduct, onPriceType, onCurChange, onAmountMode, exRate, updDebt, invoiceText } from './txform.js';
 import { excelMenu, exportKind, templateKind, importFile } from './excel.js';
 
 const VIEW_FN = { home: vHome, centers: vCenters, engineers: vEngineers, stock: vStock, moves: vMoves, partners: vPartners, reports: vReports, analysis: vAnalysis, prefs: vPrefs };
@@ -145,16 +145,20 @@ document.addEventListener('input', e => {
   const t = e.target;
   if (t.id === 'q') { UI.q = t.value; render(); return; }
   if (t.id === 'mq') { UI.mq = t.value; render(); return; }
-  if (t.closest('#lines') || t.id === 'disc') { recalc(); return; }
+  if (t.closest('#lines') || t.id === 'disc' || t.id === 'amount' || t.id === 'txRate') { recalc(); return; }
+  if (t.id === 'exAmt' || t.id === 'exGot') { exRate(); return; }
   if (t.id === 'paid') { t.dataset.touched = '1'; recalc(); return; }
   if (t.id === 'supplier') updDebt();
 });
 
-const FILTERS = { govf: 'gov', mtype: 'mtype', mmonth: 'mmonth', rmonth: 'rmonth', agov: 'agov', adev: 'adev', aper: 'aper' };
+const FILTERS = { govf: 'gov', mtype: 'mtype', mmonth: 'mmonth', mcur: 'mcur', rmonth: 'rmonth', agov: 'agov', adev: 'adev', aper: 'aper' };
 document.addEventListener('change', e => {
   const t = e.target;
   if (t.classList.contains('lp')) { onLineProduct(t); return; }
   if (t.id === 'ptype') { onPriceType(); return; }
+  if (t.id === 'txCur') { onCurChange(); return; }
+  if (t.id === 'noItems') { onAmountMode(); return; }
+  if (t.id === 'exFrom' || t.id === 'exTo') { exRate(); return; }
   if (FILTERS[t.id]) { UI[FILTERS[t.id]] = t.value; render(); return; }
   if (t.name === 'buyer') { $$('.bx').forEach(b => { b.hidden = b.dataset.bx !== t.value; }); updDebt(); return; }
   if (t.id === 'pCenter' || t.id === 'pEng' || t.id === 'supplier') { updDebt(); return; }

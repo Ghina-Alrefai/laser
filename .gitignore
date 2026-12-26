@@ -11,3 +11,4 @@ ghazwan-dist.zip
 
 .dev.vars
 db-backup*.sql
+*.xlsx

@@ -1,6 +1,6 @@
 /* Analysis page and its small SVG/HTML charts. */
-import { S, UI, GOVS, L, esc, num, fmtN, money, pad, ym, thisMonth, shortMonth, dq, custName, prodName, saleGov, daysFromToday, DORMANT_DAYS } from './core.js';
-import { derive, monthStats } from './calc.js';
+import { S, UI, GOVS, L, esc, num, fmtN, money, pad, ym, thisMonth, shortMonth, dq, custName, prodName, saleGov, daysFromToday, fx, DORMANT_DAYS } from './core.js';
+import { derive, monthStats, custKey } from './calc.js';
 
 const CC = ['var(--c1)', 'var(--c2)', 'var(--c3)', 'var(--c4)', 'var(--c5)', 'var(--c6)'];
 const compact = n => { const a = Math.abs(n); return a >= 1e6 ? (n / 1e6).toFixed(1).replace(/\.0$/, '') + 'M' : a >= 1e3 ? (n / 1e3).toFixed(1).replace(/\.0$/, '') + 'k' : fmtN(Math.round(n)); };
@@ -65,24 +65,26 @@ function colChart(months) {
 
 export function vAnalysis() {
   const months = UI.aper === 'all' ? allMonths() : lastMonths(+UI.aper), mset = new Set(months);
-  let sales = 0, cogs = 0, collected = 0, inv = 0, expTotal = 0;
+  let sales = 0, cogs = 0, collected = 0, inv = 0, expTotal = 0, direct = 0;
   const cen = {}, gov = {}, prod = {}, exp = {}, pts = {}, chan = {}, active = new Set();
   S.txns.forEach(t => {
     if (!mset.has(ym(t.date))) return;
-    const tot = num(t.total);
+    const f = fx(t), tot = num(t.total) * f;   // amounts in the main currency
     if (t.type === 'sale') {
-      sales += tot; inv++; collected += num(t.paid);
+      sales += tot; inv++; collected += num(t.paid) * f;
       const pk = t.ptype === 'w' ? 'جملة' : 'مفرق'; pts[pk] = (pts[pk] || 0) + tot;
-      const ck = t.engId || t.centerId; if (ck) cen[ck] = (cen[ck] || 0) + tot;
+      const ck = custKey(t); if (ck) cen[ck] = (cen[ck] || 0) + tot;
       const ac = t.centerId || t.forCenterId; if (ac) active.add(ac);
-      const ch = t.engId ? 'عبر المهندسين' : 'مباشر للمراكز'; chan[ch] = (chan[ch] || 0) + tot;
+      const ch = t.engId ? 'عبر المهندسين' : t.centerId ? 'مباشر للمراكز' : 'عملاء آخرون'; chan[ch] = (chan[ch] || 0) + tot;
       const g = saleGov(t); gov[g] = (gov[g] || 0) + tot;
       (t.items || []).forEach(it => {
         const c = num(it.qty) * num(it.cost); cogs += c;
         const p = prod[it.pid] || (prod[it.pid] = { rev: 0, cost: 0, qty: 0 });
-        p.rev += num(it.qty) * num(it.price); p.cost += c; p.qty += num(it.qty);
+        p.rev += num(it.qty) * num(it.price) * f; p.cost += c; p.qty += num(it.qty);
       });
     } else if (t.type === 'receipt') collected += tot;
+    else if (t.type === 'refund') sales -= tot;
+    else if (t.type === 'purchase' && !(t.items || []).length) direct += tot;
     else if (t.type === 'expense') { const k = t.category || 'أخرى'; exp[k] = (exp[k] || 0) + tot; expTotal += tot; }
   });
   const nC = S.centers.length;
@@ -117,7 +119,7 @@ export function vAnalysis() {
     <div class="stat"><div class="l">المراكز النشطة في الفترة</div><div class="v"><span class="num">${active.size}</span> <span class="muted small">من ${nC}</span></div></div>
     <div class="stat"><div class="l">عدد الفواتير</div><div class="v"><span class="num">${inv}</span></div></div>
     <div class="stat"><div class="l">متوسط الفاتورة</div><div class="v">${money(inv ? sales / inv : 0)}</div></div>
-    <div class="stat"><div class="l">هامش الربح الإجمالي</div><div class="v"><span class="num">${sales ? Math.round((sales - cogs) / sales * 100) : 0}%</span></div></div>
+    <div class="stat"><div class="l">هامش الربح الإجمالي</div><div class="v"><span class="num">${sales ? Math.round((sales - cogs - direct) / sales * 100) : 0}%</span></div></div>
     <div class="stat"><div class="l">نسبة التحصيل</div><div class="v"><span class="num">${sales ? Math.min(100, Math.round(collected / sales * 100)) : 0}%</span></div></div>
   </div>
   <div class="an-grid">
